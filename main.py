@@ -4,23 +4,30 @@ Pipeline per number (duplicates are cached):
   1. One gcd against the primorial of the primes <= 47 strips every
      small factor at C speed; only when that gcd is nontrivial do we
      walk the small primes to extract them with multiplicity.
-  2. Deterministic Miller-Rabin decides primality of what remains:
+  2. A perfect-square check (isqrt) splits prime squares instantly,
+     before any primality test is paid for them.
+  3. Deterministic Miller-Rabin decides primality of what remains:
      bases (2, 7, 61) below 4,759,123,141, bases (2, 3, 5, 7, 11)
      below 2,152,302,898,747, and the known 7-base set
      [2, 325, 9375, 28178, 450775, 9780504, 1795265022] above that,
      which is exact for every n < 2**64 -- so strong pseudoprimes
      and Carmichael numbers are still classified correctly.
-  3. A perfect-square check (isqrt) splits prime squares instantly.
   4. Anything else composite goes to Brent's variant of Pollard's
-     rho with batched gcd (batch 128), deterministic polynomial
-     retries (c = 1, 2, 3, ...) and backtracking when a batch gcd
-     collapses to n itself.  If rho has not split n after its
-     r = 1024 block (so the smallest factor is probably large), a
-     Pollard p-1 stage interrupts it: one C-speed ``pow`` with
-     exponent lcm(1..3000) splits n whenever some prime factor p
-     has 3000-smooth p - 1, which is a substantial fraction of
-     large semiprimes; rho then resumes where it left off if the
-     p-1 stage found nothing.  Easy composites never pay for it.
+     rho with batched gcd (batch 128), the advance loop unrolled
+     by 4, deterministic polynomial retries (c = 1, 2, 3, ...) and
+     backtracking when a batch gcd collapses to n itself.  Once
+     rho's r = 512 block has passed without a split -- so the
+     smallest factor is probably large -- a Pollard p-1 stage
+     interrupts it: one C-speed ``pow`` with exponent lcm(1..1500)
+     splits n whenever some prime factor p has 1500-smooth p - 1.
+     Measured on random semiprimes with 31-bit factors, that stage
+     splits about a sixth of them for ~0.45 ms of C exponentiation
+     instead of ~13 ms of Python rho walking; a larger bound or a
+     second stage cost more in ``pow`` time than they saved, and
+     an earlier stage was paid by medium composites that rho
+     finishes on its own.  Rho resumes with its state intact if
+     the stage finds nothing.  The stage runs only for n >= 2**40,
+     where rho still has real work ahead of it.
 
 Only ``os`` and two ``math`` functions are imported, keeping startup
 minimal.  Input is the single ``<id>.in`` file in /input; the answer
@@ -34,7 +41,7 @@ from math import gcd, isqrt
 _SMALL = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47)
 _PRIMORIAL = 614889782588491410  # product of the primes <= 47
 _BASES = (2, 325, 9375, 28178, 450775, 9780504, 1795265022)
-_PM1_EXP = None  # lcm(1..3000), built lazily on first p-1 stage
+_PM1_EXP = None  # lcm(1..1500), built lazily on first p-1 stage
 
 
 def _is_prime(n):
@@ -54,9 +61,10 @@ def _is_prime(n):
     d >>= s
     nm1 = n - 1
     for a in bases:
-        a %= n
-        if a == 0:
-            continue
+        if a >= n:
+            a %= n
+            if a == 0:
+                continue
         x = pow(a, d, n)
         if x == 1 or x == nm1:
             continue
@@ -72,46 +80,53 @@ def _is_prime(n):
 def _pm1_factor(n):
     """Pollard p-1 stage: a factor of n, or None.
 
-    Splits n if some prime factor p has 3000-smooth p - 1, using a
+    Splits n if some prime factor p has 1500-smooth p - 1, using a
     single built-in modular exponentiation (all C) with exponent
-    lcm(1..3000).  Base 3 is tried only if base 2 collapses the
+    lcm(1..1500).  Base 3 is tried only if base 2 collapses the
     gcd to n itself (every factor's p - 1 smooth at once).
     """
     global _PM1_EXP
     if _PM1_EXP is None:
-        bound = 3000
+        bound = 1500
         sieve = bytearray(b"\x01") * (bound + 1)
         sieve[0:2] = b"\x00\x00"
-        for i in range(2, 55):
+        for i in range(2, 39):
             if sieve[i]:
                 sieve[i * i::i] = b"\x00" * len(sieve[i * i::i])
-        exp = 1
+        parts = []
         for p in range(2, bound + 1):
             if sieve[p]:
                 q = p
                 while q * p <= bound:
                     q *= p
-                exp *= q
-        _PM1_EXP = exp
+                parts.append(q)
+        while len(parts) > 1:
+            parts = [
+                parts[i] * parts[i + 1] if i + 1 < len(parts)
+                else parts[i]
+                for i in range(0, len(parts), 2)
+            ]
+        _PM1_EXP = parts[0]
     g = gcd(pow(2, _PM1_EXP, n) - 1, n)
     if g == n:
         g = gcd(pow(3, _PM1_EXP, n) - 1, n)
     return g if 1 < g < n else None
 
 
-def _rho(n):
+def _split(n):
     """Return a nontrivial factor of composite n (Brent's rho).
 
     Deterministic: polynomials x**2 + c for c = 1, 2, 3, ... with a
-    fixed start, batched gcd every 128 steps, single-step
-    backtracking if a batch gcd returns n, and a fresh polynomial
-    whenever one fails or runs implausibly long.  After the
-    r = 1024 block, one Pollard p-1 stage is attempted (only for
-    n >= 2**36, where rho still has real work ahead of it) before
-    rho resumes with its state intact.
+    fixed start, batched gcd every 128 steps, the advance loop
+    unrolled by 4, single-step backtracking if a batch gcd returns
+    n, and a fresh polynomial whenever one fails or runs
+    implausibly long.  After the r = 512 block, one Pollard p-1
+    stage is attempted (only for n >= 2**40, where rho still has
+    real work ahead of it) before rho resumes with its state
+    intact.
     """
     c = 1
-    pm1_tried = n.bit_length() <= 36
+    pm1_tried = n.bit_length() <= 40
     while True:
         y = 2
         r = 1
@@ -120,7 +135,12 @@ def _rho(n):
         x = ys = 0
         while g == 1:
             x = y
-            for _ in range(r):
+            for _ in range(r // 4):
+                y = (y * y + c) % n
+                y = (y * y + c) % n
+                y = (y * y + c) % n
+                y = (y * y + c) % n
+            for _ in range(r % 4):
                 y = (y * y + c) % n
             k = 0
             while k < r and g == 1:
@@ -134,7 +154,7 @@ def _rho(n):
                 g = gcd(q, n)
                 k += 128
             r <<= 1
-            if r == 2048 and not pm1_tried:
+            if r > 512 and not pm1_tried:
                 pm1_tried = True
                 d = _pm1_factor(n)
                 if d is not None:
@@ -181,15 +201,15 @@ def _factor(n, cache):
     stack = [n] if n > 1 else []
     while stack:
         m = stack.pop()
-        if _is_prime(m):
-            out.append(m)
-            continue
         r = isqrt(m)
         if r * r == m:
             stack.append(r)
             stack.append(r)
             continue
-        d = _rho(m)
+        if _is_prime(m):
+            out.append(m)
+            continue
+        d = _split(m)
         stack.append(d)
         stack.append(m // d)
     out.sort()

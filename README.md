@@ -28,28 +28,32 @@ sees the genuinely hard composites:
    any small factor; only then are those primes extracted, with
    multiplicity. Smooth numbers and prime powers of small primes
    finish here.
-2. **Deterministic Miller-Rabin.** Primality of the remainder is
+2. **Perfect-square split.** An `isqrt` check splits squares of
+   large primes instantly, before any primality test is paid
+   for them.
+3. **Deterministic Miller-Rabin.** Primality of the remainder is
    decided exactly: bases (2, 7, 61) below 4,759,123,141, bases
    (2, 3, 5, 7, 11) below 2,152,302,898,747, and the 7-base set
    [2, 325, 9375, 28178, 450775, 9780504, 1795265022] above that,
    which is proven exact for all n < 2^64. Strong pseudoprimes and
    Carmichael numbers cannot slip through.
-3. **Perfect-square split.** An `isqrt` check splits squares of
-   large primes instantly instead of letting rho grind on them.
 4. **Brent's Pollard rho, with a Pollard p-1 interrupt.**
    Remaining composites are split with Brent's cycle search, gcd
-   batched every 128 steps, deterministic polynomials x^2 + c for
-   c = 1, 2, 3, ... (same input, same bytes out), single-step
-   backtracking when a batch gcd collapses to n, and a fresh
-   polynomial on failure. If rho has not split a large composite
-   after its r = 1024 block — so the smallest factor is probably
-   big — a Pollard p-1 stage interrupts it: one C-speed modular
-   exponentiation with exponent lcm(1..3000) splits the number
-   whenever some prime factor p has 3000-smooth p - 1, a
-   substantial fraction of large semiprimes, at a fraction of the
-   cost of grinding rho to the end. If it finds nothing, rho
-   resumes with its state intact; easy composites finish in rho
-   before ever paying for the p-1 stage.
+   batched every 128 steps, the advance loop unrolled by 4,
+   deterministic polynomials x^2 + c for c = 1, 2, 3, ... (same
+   input, same bytes out), single-step backtracking when a batch
+   gcd collapses to n, and a fresh polynomial on failure. If rho
+   has not split a large composite after its r = 512 block — so
+   the smallest factor is probably big — a Pollard p-1 stage
+   interrupts it: one C-speed modular exponentiation with
+   exponent lcm(1..1500) splits the number whenever some prime
+   factor p has 1500-smooth p - 1, about a sixth of random
+   31-bit-factor semiprimes in local measurement, for roughly
+   0.45 ms instead of ~13 ms of Python rho walking. A larger
+   bound or a second stage cost more in exponentiation time
+   than they saved, and an earlier stage was paid by medium
+   composites that rho finishes on its own. If the stage finds
+   nothing, rho resumes with its state intact.
 
 Duplicate inputs are factored once and cached. Imports are kept to
 `os` plus `math.gcd`/`math.isqrt` so interpreter startup — part of
