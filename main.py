@@ -27,23 +27,35 @@ Pipeline per number (duplicates are cached):
      quadratic reciprocity down to a tiny modulus, and the
      common D = 5 case (Q = -1) tracks Q**k as a sign.
   4. Anything else composite goes to Brent's variant of
-     Pollard's rho with batched gcd (batch 128), the advance
+     Pollard's rho with batched gcd (batch 64), the advance
      loop and the batch loop both unrolled by 4, deterministic
      polynomial retries (c = 1, 2, 3, ...) and backtracking
      when a batch gcd collapses to n itself.  Once rho's
      r = 512 block has passed without a split -- so the
-     smallest factor is probably large -- a Pollard p-1 stage
-     interrupts it: one C-speed ``pow`` with exponent
-     lcm(1..1500) splits n whenever some prime factor p has
-     1500-smooth p - 1.  Measured on random semiprimes with
-     31-bit factors, that stage splits about a sixth of them
-     for ~0.45 ms of C exponentiation instead of ~13 ms of
-     Python rho walking; a larger bound or a second stage cost
-     more in ``pow`` time than they saved, and an earlier stage
-     was paid by medium composites that rho finishes on its
-     own.  Rho resumes with its state intact if the stage
-     finds nothing.  The stage runs only for n >= 2**40, where
-     rho still has real work ahead of it.
+     smallest factor is probably large -- a two-stage Pollard
+     p-1 interrupts it (only for n >= 2**40, where rho still
+     has real work ahead of it).  Stage 1 is one C-speed
+     ``pow`` with exponent lcm(1..1000), embedded as a source
+     literal so no sieve or product tree is built inside the
+     timed run; it splits n whenever some prime factor p has
+     1000-smooth p - 1.  If stage 1 finds nothing and n is
+     large (n >= 2**56, where rho's remaining walk is long),
+     stage 2 walks the primes q in (1000, 30000]: with
+     a = 2**lcm(1..1000) mod n from stage 1, it maintains
+     a**q by multiplying by precomputed a**gap powers (the
+     gaps between consecutive primes in the interval, at most
+     52, are embedded as a bytes literal) and accumulates the
+     product of (a**q - 1) mod n, taking a gcd every 128
+     terms and replaying a chunk term by term if its gcd
+     collapses to n.  That splits n whenever some p - 1 is
+     1000-smooth times one prime in (1000, 30000] -- the
+     commonest way a hard semiprime's p - 1 fails stage 1 --
+     for about two modular multiplications per prime in the
+     interval instead of the ~13 ms rho walk it replaces.
+     Below 2**56 the walk is skipped: medium composites are
+     finished by rho sooner than the walk would pay for
+     itself.  Rho resumes with its state intact if both
+     stages find nothing.
 
 Only ``os`` and two ``math`` functions are imported, keeping
 startup minimal.  Input is the single ``<id>.in`` file in
@@ -69,7 +81,80 @@ _SMALL = (
 _PRIMORIAL = (
     31964081287196888554640742530273949712805599189441373009521636182430667982828077742788853029807931798207106885718293402541861369758591699412090677759187666930105491469725350718941073722934985042092154205321144030
 )
-_PM1_EXP = None  # lcm(1..1500), built lazily on first p-1 stage
+# lcm(1..1000), the Pollard p-1 stage-1 exponent, as a literal:
+# building it at runtime (sieve + product tree) costs ~170 us
+# inside every timed run that reaches the stage.
+_PM1_EXP = (
+    7128865274665093053166384155714272920668358861885893040452001991154324087581111499476444151913871586911717817019575256512980264067621009251465871004305131072686268143200196609974862745937188343705015434452523739745298963145674982128236956232823794011068809262317708861979540791247754558049326475737829923352751796735248042463638051137034331214781746850878453485678021888075373249921995672056932029099390891687487672697950931603520000
+)
+# Gaps between consecutive primes from 1009 to 29989 (the last
+# prime <= 30000): 3076 gaps, each at most 52, one byte each.
+# Stage 2 walks a**q across these primes by multiplying by
+# a**gap, so the prime list itself is never needed.
+_S2_GAPS = bytes.fromhex(
+    "0406020a02060a020a020612040204060608060616020a080a0606080c04060602060c0a1202040602060402040c02062206"
+    "0608120a0e04020406080402060c0a02040204060c0c080c060406080408040e040602040602060a140604021804020a0c02"
+    "0a08060606120604020c0a0c08100e06040204020a0c0606120210021606080604020408060a020a0e0a060c0204020a0c02"
+    "10020604020a08121804060810020408100204080606040c021606020604060e0604020604060c06060e04060c0806041a12"
+    "0a0804060206160c021008040c0e0a020408060604020406080402060a020a08040e0a0c02060402100e040608060412080a"
+    "0606080a0c0e040606021c020a08040e04080c060c0406140a02101a04020c06040c06080408160204020c1c020606060406"
+    "020c040c020a02100210061410080402040216080c060a02040602060a020c0a020a0e060406080606100c02040e0604080a"
+    "0806061606020a0e040612020a0e04020a0e0408120406020406020c0414160c02040606020616020610060c02060c100204"
+    "060e040212180a06020a020a020a06020a020a06081e0a020a08060a12060c0c02120604060612020a0e0604020418020c06"
+    "1008060612100204060206060a060c0c1202060412081804020406020c040e1e0a060c0e060a0c02040608060a02040e0606"
+    "0406020a02100c081204060c020606061c060e04080a080c12040204180c06021006060e0a0e041e060606080604020c0604"
+    "0206160602041202040c0206041a060604080a20100206040204020a0e0604080a06140402061e04080a060608060c040602"
+    "060406020a02100614040c0e1c06140412080604060e06060a020a0c080a020a080c0a18020408060408120a060602060a0c"
+    "020a06060608060a06020606060a08180616021204080a1e081204020a0602060412080c121006020c060a020a02060a0e04"
+    "180210020a020a1404020408100606020c100804061e020a02060406060806040c06080c040e0c0a18060c06021608120a06"
+    "0e0402060a080604061e0e0a020c0a0210021218120610120602120406020a080a0606080406020a020c040606020c040e12"
+    "0406140408060408040e06040e0c04021e041806060c0c0e0604020412060c0806040c020c1e100206160e060a0c06020408"
+    "0a0606180e0604080c120a020a0204061406040e0402040e060c180a06080a021e0406020c040e06220c08060a0204140a08"
+    "10020a0e04020c06100608040804060806060c0604060608120414040c020a06020a0c020414061e0604080a0c06021c0206"
+    "0402100c02060a08180c061206040e06040c08060c04060c060c02101404020a1208040e04020616060e06060a06020a0204"
+    "0216020406060c060e0a0c060804240e0c060406020c060c10020a0816020c06040612020c06040c08060c04060c06020c0c"
+    "040e061006020a08120622021c021606020a0c020604081606020a08040608040c120c14040606080402100c020a080a0204"
+    "060e0c16081c0204140402040e0a0c020c10021c0816080406060e04080c060604140412020c0604060e120a080a20060a06"
+    "0602061006020c061c020a08100608060a18140a020a020c04061404020c120a020a020414101a040806040c06080c0c0604"
+    "081602100e0a060c0c0e060414040c06020606100816021c08060414040c181404080a0210020c0c220204060c0606080604"
+    "02061804140a06060e040606020c060a020a0614041a04020616021804060204061806080402220608100c020a020a060804"
+    "080c16060e041a04020c0a0804080c040e0610060804060608060a0c020606100806060c0a020612040606060c1208060a08"
+    "12040e06120a080a0c02060c0c2404060804060204120c060806060412020402180406060e1e0604060c0614040804080606"
+    "041e020a0c080a0818060c040e0406021c0e10020c0604140a060606080a0c0e0a0e100e0a0e061006080610140a02060402"
+    "040c020a02061606020412080a0816020a120e04020412020406080a021e041e020a02120412060e0a020414240604060e04"
+    "140a0e1606021e0c0a1202040e061612020c0604080408060a020c120a0e100e040606020604021c021c060204060e040c0e"
+    "100e0406080604060606080408040e100806040c0810020a0804061a060a0804060c0e1e040e16080c0406080a060e0a0602"
+    "0a0c0c0e0606120a060812040602060a020a0806060a02120a020c0406080a0c0e0c04080a060614040e100e0a080a0c0212"
+    "060c0a0c0204020c060408042c040204020a0c06060e04060606080624120406020c060606040e160c02120a061a18040204"
+    "02040e04060608100c022a0402041806060212040e061c120e060a0c02060c1e060406060e0402180406061a0a1206080606"
+    "1e040c0c02100206040c120206041a0c060c0418180c06020c1c0804060c0212060406061410020606120a06020408060618"
+    "1006080a060e16081006020c040216081222020612040606080a0812060402040810020c0c06120406060602060c0a140c12"
+    "04060210020a0e041e020a0c02180610080a020c16060210140a020c0c120a0c06020a02060a12020c06040602181c020402"
+    "0a02100c0816020604020a06140c0a080c060606041202040c12020c060402100c0c0e040812040c0e060604080604140c0a"
+    "0e040210020c1e04061814180a080c0a0c060c0c0608100e06040624140a1e0c0204021c0c0e0616080412060e1204060206"
+    "22120210061202180402060c060c0a0806100c080a0e28060206040c0e040204020408060a0606020606060c06180a020a06"
+    "0c06060e06063414060a020a080a0c0c0206040e10080c0616020a080616021606080a0c0c020a060c02040e0a020612040c"
+    "08120c06060406060e04020c0c040612120c02100c08120a1a040608060604020a1404060804140a0222020418020c0c0a06"
+    "020c1e060c100c0216120c0e0a020c0c040204060c0210120228081006080a020412080a080c041202120a02040204081c02"
+    "06160c060e1204060806060a080402120a06141608061e04020412061e0204080604060c0e220e06040206040e0402061c02"
+    "0406080a020a020a02041e020c0c0a120c0e0a020c060a060e0c040e0412020a0804080a0c1212080612100e06060a0e0406"
+    "020c0c0406060c0210020c06040e0604020c120424120c0c02040204080c04240612020c0a060c18080606100c02120a140a"
+    "020612040228060210020408120a0c06020a0804060c020a120806041404062406020a0618060e100612020a140a08060406"
+    "020a020c040204080a060c120e0c10080610080402061218120a0c02040e0a060606120c021c120e100c0e180c1606020a08"
+    "0402040e0c0604060e0402041e0602060a021e16020406080606100c0c06080402180c04060806060a02060c1c0e06040c08"
+    "060c04060e060c0a0606080606040204080c040e120a02100614060a08041e240c08160c02060c1006060212041a0408120a"
+    "080a060e041416120c081c0c060608060c18100e040e0c060a0c14060408120c120a0204140a0e0406020a1812020414100e"
+    "0a0e06040614060a06020c061e0a0806040608280204020c120406080a061212020c10080604060602340e0414100204060c"
+    "02060c0c06040e0a06060e0a0e1008060c0408160602121606021206100e0a060c02060408120c1002040e04080c0c1e1008"
+    "040206160c080a0606060e06120a0c020a02041a040c080412080a0e100606080a0608060c0a140a08040c1a12040c12061e"
+    "060806160c02040606020a020406060206161206120c080c060a0c0210020a020a12061404020616060612060e0c10020606"
+    "040e0c04021210240c060e1c020c060c060402101e0818061e0a021204060c081602061612020a020a1e021c060e10061410"
+    "0206042004020406020c0406060c020604060806041404200a081002160204060806100e0412080414060c0c060a020a020c"
+    "1c0c1202120a080a30020406080a020a1e0224060a060212040608100e10060e04140406020a0c02060c0606040c0206040c"
+    "0608040206120a06080c061602060c12040e060414061008040816080c0606100c121e08040204061a040e18160602060a06"
+    "0e06060c0a06020c0a0c0812120a060810060608101404020a020a0c0608060a140a121a04061e020408060c0c1204081606"
+    "020c2206120c06021c0e100e040e0c04060602240406140c1806"
+)
 
 
 def _jacobi_small(d, n):
@@ -227,53 +312,94 @@ def _is_prime(n):
 
 
 def _pm1_factor(n):
-    """Pollard p-1 stage: a factor of n, or None.
+    """Two-stage Pollard p-1: a factor of n, or None.
 
-    Splits n if some prime factor p has 1500-smooth p - 1, using
-    a single built-in modular exponentiation (all C) with
-    exponent lcm(1..1500).  Base 3 is tried only if base 2
-    collapses the gcd to n itself (every factor's p - 1 smooth
-    at once).
+    Stage 1 splits n if some prime factor p has 1000-smooth
+    p - 1, using a single built-in modular exponentiation
+    (all C) with exponent lcm(1..1000).  Base 3 is tried
+    only if base 2 collapses the gcd to n itself (every
+    factor's p - 1 smooth at once); that path skips stage 2.
+    Stage 2 runs only for n >= 2**56: with a = 2**lcm(1..1000)
+    mod n from stage 1, it walks the primes q in (1000, 30000]
+    maintaining a**q by gap multiplications against
+    precomputed a**gap powers, accumulating the product of
+    (a**q - 1) mod n and taking a gcd every 128 terms (a
+    chunk whose gcd collapses to n is replayed term by term
+    to isolate one factor).  It splits n if some p - 1 is
+    1000-smooth times one prime in that interval.
     """
-    global _PM1_EXP
-    if _PM1_EXP is None:
-        bound = 1500
-        sieve = bytearray(b"\x01") * (bound + 1)
-        sieve[0:2] = b"\x00\x00"
-        for i in range(2, 39):
-            if sieve[i]:
-                sieve[i * i::i] = b"\x00" * len(sieve[i * i::i])
-        parts = []
-        for p in range(2, bound + 1):
-            if sieve[p]:
-                q = p
-                while q * p <= bound:
-                    q *= p
-                parts.append(q)
-        while len(parts) > 1:
-            parts = [
-                parts[i] * parts[i + 1] if i + 1 < len(parts)
-                else parts[i]
-                for i in range(0, len(parts), 2)
-            ]
-        _PM1_EXP = parts[0]
-    g = gcd(pow(2, _PM1_EXP, n) - 1, n)
+    a = pow(2, _PM1_EXP, n)
+    g = gcd(a - 1, n)
     if g == n:
         g = gcd(pow(3, _PM1_EXP, n) - 1, n)
-    return g if 1 < g < n else None
+        return g if 1 < g < n else None
+    if 1 < g < n:
+        return g
+    if n.bit_length() < 56:
+        return None
+    # a**e for every even e up to the largest gap (52), built
+    # from a**2 by repeated multiplication.
+    a2 = a * a % n
+    apow = [1] * 53
+    apow[2] = a2
+    for e in range(4, 54, 2):
+        apow[e] = apow[e - 2] * a2 % n
+    # First stage-2 prime is 1009; each gap then steps a**q to
+    # the next prime (3077 primes in all, the last is 29989).
+    # prod accumulates (a**q - 1) over the current chunk of
+    # 128 terms, the first-prime term included in chunk one.
+    aq = pow(a, 1009, n)
+    prod = aq - 1
+    terms = 1
+    chunk_start_aq = None  # None marks the first chunk
+    chunk_start_idx = 0
+    gaps = _S2_GAPS
+    last = len(gaps) - 1
+    for idx, gap in enumerate(gaps):
+        aq = aq * apow[gap] % n
+        prod = prod * (aq - 1) % n
+        terms += 1
+        if terms == 128 or idx == last:
+            g = gcd(prod, n)
+            if 1 < g < n:
+                return g
+            if g == n:
+                # Both factors hide in this chunk: replay it
+                # one term at a time to isolate one of them.
+                if chunk_start_aq is None:
+                    aq2 = pow(a, 1009, n)
+                    g = gcd(aq2 - 1, n)
+                    if 1 < g < n:
+                        return g
+                    start = 0
+                else:
+                    aq2 = chunk_start_aq
+                    start = chunk_start_idx
+                for j in range(start, idx + 1):
+                    aq2 = aq2 * apow[gaps[j]] % n
+                    g = gcd(aq2 - 1, n)
+                    if 1 < g < n:
+                        return g
+                return None
+            prod = 1
+            terms = 0
+            chunk_start_aq = aq
+            chunk_start_idx = idx + 1
+    return None
 
 
 def _split(n):
     """Return a nontrivial factor of composite n (Brent's rho).
 
     Deterministic: polynomials x**2 + c for c = 1, 2, 3, ... with
-    a fixed start, batched gcd every 128 steps, the advance loop
+    a fixed start, batched gcd every 64 steps, the advance loop
     and the batch loop both unrolled by 4, single-step
     backtracking if a batch gcd returns n, and a fresh polynomial
     whenever one fails or runs implausibly long.  After the
-    r = 512 block, one Pollard p-1 stage is attempted (only for
-    n >= 2**40, where rho still has real work ahead of it)
-    before rho resumes with its state intact.
+    r = 512 block, the two-stage Pollard p-1 is attempted
+    (only for n >= 2**40, where rho still has real work ahead
+    of it; its stage 2 further requires n >= 2**56) before rho
+    resumes with its state intact.
     """
     c = 1
     pm1_tried = n.bit_length() <= 40
@@ -296,8 +422,8 @@ def _split(n):
             while k < r and g == 1:
                 ys = y
                 lim = r - k
-                if lim > 128:
-                    lim = 128
+                if lim > 64:
+                    lim = 64
                 for _ in range(lim // 4):
                     y = (y * y + c) % n
                     q = q * (x - y) % n
@@ -311,7 +437,7 @@ def _split(n):
                     y = (y * y + c) % n
                     q = q * (x - y) % n
                 g = gcd(q, n)
-                k += 128
+                k += 64
             r <<= 1
             if r > 512 and not pm1_tried:
                 pm1_tried = True
