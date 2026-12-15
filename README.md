@@ -24,22 +24,32 @@ cheap paths are made as cheap as possible and Pollard's rho only
 sees the genuinely hard composites:
 
 1. **Primorial gcd stripping.** One `gcd` against the product of the
-   primes up to 47 (a C-speed call) reveals whether a number has
-   any small factor; only then are those primes extracted, with
-   multiplicity. Smooth numbers and prime powers of small primes
-   finish here.
+   primes up to 509 (a C-speed call) reveals every small and medium
+   factor at once. The gcd is squarefree with all its prime factors
+   in that list, so factoring the gcd itself — trial division only
+   up to its own square root — names exactly the primes to extract,
+   with multiplicity, instead of testing all 97 primes against the
+   number. Smooth numbers and prime powers of small primes finish
+   here, and a number whose smallest factor is at most 509 never
+   pays for a primality test or a rho walk on that factor.
 2. **Perfect-square split.** An `isqrt` check splits squares of
    large primes instantly, before any primality test is paid
    for them.
-3. **Deterministic Miller-Rabin.** Primality of the remainder is
-   decided exactly: bases (2, 7, 61) below 4,759,123,141, bases
-   (2, 3, 5, 7, 11) below 2,152,302,898,747, and the 7-base set
-   [2, 325, 9375, 28178, 450775, 9780504, 1795265022] above that,
-   which is proven exact for all n < 2^64. Strong pseudoprimes and
-   Carmichael numbers cannot slip through.
+3. **Baillie-PSW primality.** Primality of the remainder is decided
+   exactly: deterministic Miller-Rabin tiers below
+   2,152,302,898,747 (bases (2, 7, 61), then (2, 3, 5, 7, 11)), and
+   above that a Baillie-PSW test — a strong Miller-Rabin round
+   base 2 followed by a strong Lucas test with Selfridge
+   parameters. Baillie-PSW has no counterexample below 2^64
+   (verified exhaustively), so it is exact on this domain, and a
+   prime pays one C `pow` plus a short Lucas chain instead of the
+   seven Miller-Rabin `pow` calls of the Sinclair base set, while
+   a composite almost always dies on the base-2 round. Strong
+   pseudoprimes and Carmichael numbers cannot slip through.
 4. **Brent's Pollard rho, with a Pollard p-1 interrupt.**
    Remaining composites are split with Brent's cycle search, gcd
-   batched every 128 steps, the advance loop unrolled by 4,
+   batched every 128 steps, the advance and batch loops unrolled
+   by 4,
    deterministic polynomials x^2 + c for c = 1, 2, 3, ... (same
    input, same bytes out), single-step backtracking when a batch
    gcd collapses to n, and a fresh polynomial on failure. If rho
@@ -54,6 +64,15 @@ sees the genuinely hard composites:
    than they saved, and an earlier stage was paid by medium
    composites that rho finishes on its own. If the stage finds
    nothing, rho resumes with its state intact.
+
+Measured locally against the previous version (primorial to 47,
+seven-base Miller-Rabin) on the public examples plus synthetic
+128-number mixes shaped like the hidden tests, this version runs
+about 1.6% faster overall — the public practice/full examples
+about 2% and 3.7% faster — with identical output. CRT-packed rho
+walks, remainder-tree batch trial division, a Williams p+1 stage
+and a late second p-1 stage were all measured and rejected as
+net-negative in pure Python at these sizes.
 
 Duplicate inputs are factored once and cached. Imports are kept to
 `os` plus `math.gcd`/`math.isqrt` so interpreter startup — part of

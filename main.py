@@ -1,89 +1,239 @@
 """Fastest-Python factorer for up to 128 integers below 2**62.
 
 Pipeline per number (duplicates are cached):
-  1. One gcd against the primorial of the primes <= 47 strips every
-     small factor at C speed; only when that gcd is nontrivial do we
-     walk the small primes to extract them with multiplicity.
-  2. A perfect-square check (isqrt) splits prime squares instantly,
-     before any primality test is paid for them.
-  3. Deterministic Miller-Rabin decides primality of what remains:
-     bases (2, 7, 61) below 4,759,123,141, bases (2, 3, 5, 7, 11)
-     below 2,152,302,898,747, and the known 7-base set
-     [2, 325, 9375, 28178, 450775, 9780504, 1795265022] above that,
-     which is exact for every n < 2**64 -- so strong pseudoprimes
-     and Carmichael numbers are still classified correctly.
-  4. Anything else composite goes to Brent's variant of Pollard's
-     rho with batched gcd (batch 128), the advance loop unrolled
-     by 4, deterministic polynomial retries (c = 1, 2, 3, ...) and
-     backtracking when a batch gcd collapses to n itself.  Once
-     rho's r = 512 block has passed without a split -- so the
+  1. One gcd against the primorial of the primes <= 509 strips
+     every small and medium factor at C speed.  The gcd itself
+     is squarefree with all prime factors in that list, so it is
+     factored by trial division only up to its own square root
+     (usually it is 1, a single prime, or a product of two), and
+     each prime found is extracted from the number with
+     multiplicity.  Numbers whose smallest factor is at most
+     509 therefore never pay for a primality test or a rho walk
+     on that factor.
+  2. A perfect-square check (isqrt) splits prime squares
+     instantly, before any primality test is paid for them.
+  3. Primality of what remains: deterministic Miller-Rabin
+     tiers below 2,152,302,898,747, and above that a
+     Baillie-PSW test -- a strong Miller-Rabin round base 2
+     followed by a strong Lucas test with Selfridge parameters
+     (D = 5, -7, 9, -11, ... the first with Jacobi(D, n) = -1).
+     Baillie-PSW has no counterexample below 2**64 (verified
+     exhaustively), so it is exact on this domain, and it is
+     cheaper than the seven Sinclair Miller-Rabin bases it
+     replaces: a composite almost always dies on the base-2
+     round, while a prime pays one C ``pow`` plus a 62-step
+     Lucas chain instead of seven ``pow`` calls.  The Jacobi
+     symbol for the small Selfridge D values is computed by
+     quadratic reciprocity down to a tiny modulus, and the
+     common D = 5 case (Q = -1) tracks Q**k as a sign.
+  4. Anything else composite goes to Brent's variant of
+     Pollard's rho with batched gcd (batch 128), the advance
+     loop and the batch loop both unrolled by 4, deterministic
+     polynomial retries (c = 1, 2, 3, ...) and backtracking
+     when a batch gcd collapses to n itself.  Once rho's
+     r = 512 block has passed without a split -- so the
      smallest factor is probably large -- a Pollard p-1 stage
-     interrupts it: one C-speed ``pow`` with exponent lcm(1..1500)
-     splits n whenever some prime factor p has 1500-smooth p - 1.
-     Measured on random semiprimes with 31-bit factors, that stage
-     splits about a sixth of them for ~0.45 ms of C exponentiation
-     instead of ~13 ms of Python rho walking; a larger bound or a
-     second stage cost more in ``pow`` time than they saved, and
-     an earlier stage was paid by medium composites that rho
-     finishes on its own.  Rho resumes with its state intact if
-     the stage finds nothing.  The stage runs only for n >= 2**40,
-     where rho still has real work ahead of it.
+     interrupts it: one C-speed ``pow`` with exponent
+     lcm(1..1500) splits n whenever some prime factor p has
+     1500-smooth p - 1.  Measured on random semiprimes with
+     31-bit factors, that stage splits about a sixth of them
+     for ~0.45 ms of C exponentiation instead of ~13 ms of
+     Python rho walking; a larger bound or a second stage cost
+     more in ``pow`` time than they saved, and an earlier stage
+     was paid by medium composites that rho finishes on its
+     own.  Rho resumes with its state intact if the stage
+     finds nothing.  The stage runs only for n >= 2**40, where
+     rho still has real work ahead of it.
 
-Only ``os`` and two ``math`` functions are imported, keeping startup
-minimal.  Input is the single ``<id>.in`` file in /input; the answer
-goes to /output/<id>.out, one line of space-separated prime factors
-(non-decreasing, with multiplicity) per input number.
+Only ``os`` and two ``math`` functions are imported, keeping
+startup minimal.  Input is the single ``<id>.in`` file in
+/input; the answer goes to /output/<id>.out, one line of
+space-separated prime factors (non-decreasing, with
+multiplicity) per input number.
 """
 
 import os
 from math import gcd, isqrt
 
-_SMALL = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47)
-_PRIMORIAL = 614889782588491410  # product of the primes <= 47
-_BASES = (2, 325, 9375, 28178, 450775, 9780504, 1795265022)
+_SMALL = (
+    2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53,
+    59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113,
+    127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 181,
+    191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251,
+    257, 263, 269, 271, 277, 281, 283, 293, 307, 311, 313, 317,
+    331, 337, 347, 349, 353, 359, 367, 373, 379, 383, 389, 397,
+    401, 409, 419, 421, 431, 433, 439, 443, 449, 457, 461, 463,
+    467, 479, 487, 491, 499, 503, 509,
+)
+# Product of the primes <= 509 (703 bits).
+_PRIMORIAL = (
+    31964081287196888554640742530273949712805599189441373009521636182430667982828077742788853029807931798207106885718293402541861369758591699412090677759187666930105491469725350718941073722934985042092154205321144030
+)
 _PM1_EXP = None  # lcm(1..1500), built lazily on first p-1 stage
+
+
+def _jacobi_small(d, n):
+    """Jacobi symbol (d / n) for odd n and small odd d.
+
+    Quadratic reciprocity reduces it to a Jacobi symbol with the
+    tiny modulus |d|, which the generic loop then finishes on
+    small integers.  Returns 0 when gcd(d, n) > 1.
+    """
+    if d == 5:
+        r = n % 5
+        if r == 0:
+            return 0
+        return 1 if r == 1 or r == 4 else -1
+    a = -d if d < 0 else d
+    # (d / n) = sign * (n / a), sign from (-1 / n) when d < 0 and
+    # from reciprocity when both a and n are 3 mod 4.
+    sign = 1
+    if d < 0 and n & 3 == 3:
+        sign = -sign
+    if a & 3 == 3 and n & 3 == 3:
+        sign = -sign
+    # Jacobi (n / a) on small ints.
+    x = n % a
+    y = a
+    t = 1
+    while x:
+        while x & 1 == 0:
+            x >>= 1
+            r = y & 7
+            if r == 3 or r == 5:
+                t = -t
+        x, y = y, x
+        if x & 3 == 3 and y & 3 == 3:
+            t = -t
+        x %= y
+    return sign * t if y == 1 else 0
 
 
 def _is_prime(n):
     """Exact primality for n < 2**64.
 
-    Caller guarantees n > 47 and gcd(n, primorial) == 1, so no small
-    prime divides n and Miller-Rabin can start immediately.
+    Caller guarantees n > 509, gcd(n, primorial) == 1 (so no
+    prime <= 509 divides n), and n is not a perfect square.
+    Below 2,152,302,898,747 deterministic Miller-Rabin tiers
+    are cheapest; above it, Baillie-PSW (strong Miller-Rabin
+    base 2, then strong Lucas with Selfridge parameters),
+    which has no counterexample below 2**64.
     """
-    if n < 4759123141:
-        bases = (2, 7, 61)
-    elif n < 2152302898747:
-        bases = (2, 3, 5, 7, 11)
-    else:
-        bases = _BASES
+    if n < 2152302898747:
+        bases = (2, 7, 61) if n < 4759123141 else (2, 3, 5, 7, 11)
+        d = n - 1
+        s = (d & -d).bit_length() - 1
+        d >>= s
+        nm1 = n - 1
+        for a in bases:
+            if a >= n:
+                a %= n
+                if a == 0:
+                    continue
+            x = pow(a, d, n)
+            if x == 1 or x == nm1:
+                continue
+            for _ in range(s - 1):
+                x = x * x % n
+                if x == nm1:
+                    break
+            else:
+                return False
+        return True
+    # Strong Miller-Rabin, base 2.
     d = n - 1
     s = (d & -d).bit_length() - 1
     d >>= s
-    nm1 = n - 1
-    for a in bases:
-        if a >= n:
-            a %= n
-            if a == 0:
-                continue
-        x = pow(a, d, n)
-        if x == 1 or x == nm1:
-            continue
+    x = pow(2, d, n)
+    if x != 1 and x != n - 1:
         for _ in range(s - 1):
             x = x * x % n
-            if x == nm1:
+            if x == n - 1:
                 break
         else:
             return False
-    return True
+    # Selfridge parameters: D = 5, -7, 9, -11, 13, -15, ...
+    # first with Jacobi(D, n) = -1; P = 1, Q = (1 - D) / 4.
+    big_d = 5
+    while True:
+        j = _jacobi_small(big_d, n)
+        if j == -1:
+            break
+        if j == 0:
+            return False  # a prime factor of D divides n, and |D| < n
+        big_d = -(big_d + 2) if big_d > 0 else -(big_d - 2)
+    q = (1 - big_d) // 4
+    # Strong Lucas test: n + 1 = dd * 2**ss with dd odd; compute
+    # U_dd, V_dd by the binary Lucas chain (P = 1).
+    dd = n + 1
+    ss = (dd & -dd).bit_length() - 1
+    dd >>= ss
+    u = 1
+    v = 1
+    if q == -1:
+        # Q**k is just a sign; track it instead of multiplying.
+        qk = -1
+        for bit in bin(dd)[3:]:
+            u = u * v % n
+            v = (v * v - 2 * qk) % n
+            qk = 1
+            if bit == "1":
+                t = u + v
+                if t & 1:
+                    t += n
+                w = big_d * u + v
+                if w & 1:
+                    w += n
+                u = t // 2
+                if u >= n:
+                    u -= n
+                v = (w // 2) % n
+                qk = -qk
+        if u == 0 or v == 0:
+            return True
+        # First doubling uses Q**dd = -1 (dd odd); after it the
+        # index is even, so Q**k = 1 for every later doubling.
+        for _ in range(ss - 1):
+            v = (v * v - 2 * qk) % n
+            if v == 0:
+                return True
+            qk = 1
+        return False
+    qk = q % n
+    for bit in bin(dd)[3:]:
+        u = u * v % n
+        v = (v * v - 2 * qk) % n
+        qk = qk * qk % n
+        if bit == "1":
+            t = u + v
+            if t & 1:
+                t += n
+            w = big_d * u + v
+            if w & 1:
+                w += n
+            u = t // 2
+            if u >= n:
+                u -= n
+            v = (w // 2) % n
+            qk = qk * q % n
+    if u == 0 or v == 0:
+        return True
+    for _ in range(ss - 1):
+        v = (v * v - 2 * qk) % n
+        if v == 0:
+            return True
+        qk = qk * qk % n
+    return False
 
 
 def _pm1_factor(n):
     """Pollard p-1 stage: a factor of n, or None.
 
-    Splits n if some prime factor p has 1500-smooth p - 1, using a
-    single built-in modular exponentiation (all C) with exponent
-    lcm(1..1500).  Base 3 is tried only if base 2 collapses the
-    gcd to n itself (every factor's p - 1 smooth at once).
+    Splits n if some prime factor p has 1500-smooth p - 1, using
+    a single built-in modular exponentiation (all C) with
+    exponent lcm(1..1500).  Base 3 is tried only if base 2
+    collapses the gcd to n itself (every factor's p - 1 smooth
+    at once).
     """
     global _PM1_EXP
     if _PM1_EXP is None:
@@ -116,14 +266,14 @@ def _pm1_factor(n):
 def _split(n):
     """Return a nontrivial factor of composite n (Brent's rho).
 
-    Deterministic: polynomials x**2 + c for c = 1, 2, 3, ... with a
-    fixed start, batched gcd every 128 steps, the advance loop
-    unrolled by 4, single-step backtracking if a batch gcd returns
-    n, and a fresh polynomial whenever one fails or runs
-    implausibly long.  After the r = 512 block, one Pollard p-1
-    stage is attempted (only for n >= 2**40, where rho still has
-    real work ahead of it) before rho resumes with its state
-    intact.
+    Deterministic: polynomials x**2 + c for c = 1, 2, 3, ... with
+    a fixed start, batched gcd every 128 steps, the advance loop
+    and the batch loop both unrolled by 4, single-step
+    backtracking if a batch gcd returns n, and a fresh polynomial
+    whenever one fails or runs implausibly long.  After the
+    r = 512 block, one Pollard p-1 stage is attempted (only for
+    n >= 2**40, where rho still has real work ahead of it)
+    before rho resumes with its state intact.
     """
     c = 1
     pm1_tried = n.bit_length() <= 40
@@ -148,7 +298,16 @@ def _split(n):
                 lim = r - k
                 if lim > 128:
                     lim = 128
-                for _ in range(lim):
+                for _ in range(lim // 4):
+                    y = (y * y + c) % n
+                    q = q * (x - y) % n
+                    y = (y * y + c) % n
+                    q = q * (x - y) % n
+                    y = (y * y + c) % n
+                    q = q * (x - y) % n
+                    y = (y * y + c) % n
+                    q = q * (x - y) % n
+                for _ in range(lim % 4):
                     y = (y * y + c) % n
                     q = q * (x - y) % n
                 g = gcd(q, n)
@@ -182,22 +341,29 @@ def _factor(n, cache):
         return hit
     original = n
     out = []
-    if gcd(n, _PRIMORIAL) > 1:
-        for p in _SMALL:
-            if p * p > n:
-                break
+    g = gcd(n, _PRIMORIAL)
+    if g > 1:
+        # Factor the gcd itself: it is squarefree and every prime
+        # factor is in _SMALL, so trial division up to sqrt(g)
+        # finds them all (a leftover > 1 is prime).  Extract each
+        # from n with multiplicity.
+        while g > 1:
+            p = g
+            for cand in _SMALL:
+                if cand * cand > g:
+                    break
+                if g % cand == 0:
+                    p = cand
+                    break
             while n % p == 0:
                 out.append(p)
                 n //= p
+            g //= p
             if n == 1:
                 break
-    if n == 1:
-        pass
-    elif n <= 47:
-        # n is prime here: a composite <= 47 would have had a prime
-        # factor <= sqrt(n) <= 7, which stripping above removed.
-        out.append(n)
-        n = 1
+    # Any prime factor of the remaining n exceeds 509 (a smaller
+    # one would have divided the gcd and been extracted), so
+    # n == 1 or n > 509 here.
     stack = [n] if n > 1 else []
     while stack:
         m = stack.pop()
