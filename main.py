@@ -27,11 +27,21 @@ Pipeline per number (duplicates are cached):
      quadratic reciprocity down to a tiny modulus, and the
      common D = 5 case (Q = -1) tracks Q**k as a sign.
   4. Anything else composite goes to Brent's variant of
-     Pollard's rho with batched gcd (batch 64), the advance
-     loop and the batch loop both unrolled by 4, deterministic
-     polynomial retries (c = 1, 2, 3, ...) and backtracking
-     when a batch gcd collapses to n itself.  Once rho's
-     r = 512 block has passed without a split -- so the
+     Pollard's rho with batched gcd (batch 128), the advance
+     loop unrolled by 4 and the batch loop unrolled by 8,
+     deterministic polynomial retries (c = 1, 2, 3, ...) and
+     backtracking when a batch gcd collapses to n itself.
+     Inside a batch group of 8 steps the gcd accumulator q
+     is multiplied by each (x - y) difference without being
+     reduced mod n -- it grows to at most about 8 * 62 bits
+     -- and is reduced once per group, so the batch loop
+     pays one modular reduction per 8 steps for q instead
+     of one per step, on top of the polynomial step itself.
+     That removes roughly a fifth of the rho walk's cost,
+     which is where hard and medium composites spend their
+     time; the gcd taken at each batch boundary is exactly
+     the same value as with per-step reduction.  Once rho's
+     r = 256 block has passed without a split -- so the
      smallest factor is probably large -- a two-stage Pollard
      p-1 interrupts it (only for n >= 2**40, where rho still
      has real work ahead of it).  Stage 1 is one C-speed
@@ -40,15 +50,16 @@ Pipeline per number (duplicates are cached):
      timed run; it splits n whenever some prime factor p has
      1000-smooth p - 1.  If stage 1 finds nothing and n is
      large (n >= 2**56, where rho's remaining walk is long),
-     stage 2 walks the primes q in (1000, 30000]: with
+     stage 2 walks the primes q in (1000, 40000]: with
      a = 2**lcm(1..1000) mod n from stage 1, it maintains
      a**q by multiplying by precomputed a**gap powers (the
      gaps between consecutive primes in the interval, at most
-     52, are embedded as a bytes literal) and accumulates the
-     product of (a**q - 1) mod n, taking a gcd every 128
-     terms and replaying a chunk term by term if its gcd
-     collapses to n.  That splits n whenever some p - 1 is
-     1000-smooth times one prime in (1000, 30000] -- the
+     72, are embedded as bytes literals) and accumulates the
+     product of (a**q - 1), reducing it mod n only every
+     fourth term (it stays under about 4 * 62 bits between
+     reductions), taking a gcd every 128 terms and replaying
+     a chunk term by term if its gcd collapses to n.  That splits n whenever some p - 1 is
+     1000-smooth times one prime in (1000, 40000] -- the
      commonest way a hard semiprime's p - 1 fails stage 1 --
      for about two modular multiplications per prime in the
      interval instead of the ~13 ms rho walk it replaces.
@@ -87,10 +98,14 @@ _PRIMORIAL = (
 _PM1_EXP = (
     7128865274665093053166384155714272920668358861885893040452001991154324087581111499476444151913871586911717817019575256512980264067621009251465871004305131072686268143200196609974862745937188343705015434452523739745298963145674982128236956232823794011068809262317708861979540791247754558049326475737829923352751796735248042463638051137034331214781746850878453485678021888075373249921995672056932029099390891687487672697950931603520000
 )
-# Gaps between consecutive primes from 1009 to 29989 (the last
-# prime <= 30000): 3076 gaps, each at most 52, one byte each.
+# Gaps between consecutive primes from 1009 to 39989 (the last
+# prime <= 40000): 4034 gaps, each at most 72, one byte each,
+# in two literals (to 29989, then the extension to 39989).
 # Stage 2 walks a**q across these primes by multiplying by
-# a**gap, so the prime list itself is never needed.
+# a**gap, so the prime list itself is never needed.  The
+# wider stage-2 bound catches more of the p - 1 values that
+# are 1000-smooth times one prime in (30000, 40000], at the
+# cost of about 960 extra walk steps when it misses.
 _S2_GAPS = bytes.fromhex(
     "0406020a02060a020a020612040204060608060616020a080a0606080c04060602060c0a1202040602060402040c02062206"
     "0608120a0e04020406080402060c0a02040204060c0c080c060406080408040e040602040602060a140604021804020a0c02"
@@ -154,6 +169,28 @@ _S2_GAPS = bytes.fromhex(
     "0608040206120a06080c061602060c12040e060414061008040816080c0606100c121e08040204061a040e18160602060a06"
     "0e06060c0a06020c0a0c0812120a060810060608101404020a020a0c0608060a140a121a04061e020408060c0c1204081606"
     "020c2206120c06021c0e100e040e0c04060602240406140c1806"
+)
+_S2_GAPS += bytes.fromhex(
+    "160210120c0c120206060604060e040216080c060a06080c120c060a02160e06060412061416020c1804121202160204"
+    "0c080c0a0e04021210260606060c0a060c080604060e1e060a081606080c0a020a02060a020a0c12140604081606061e"
+    "060e060c0c060a020a1e02100804020612040206041a0408060a0204060804061e0c0206060414160804020448080408"
+    "1602040e0a020414060a1206141006080604140c160204020c0a12021606121e020a0e0a081032060a080a0c06120216"
+    "060204060806060a12021602100e0a06020c0a14040e0604240204060c02040e0c060406020604140a020a060c02180c"
+    "0c0606041802041802060406081006020a0c0e0622060e0604021e160804060804021c0206041a12160206100602100c"
+    "020c0406060e0a06080c0412020a081006061e020a12020a0804080c1828020c0a060c020c04020406120e0c06040e1e"
+    "04080a08060a1208040e1006080406020a020c0402040608040620180a08120a02060a020412060c0210021606060812"
+    "04120c08060414061e160c020612043e04020c060a020c0c1c02040e16060206060a0e04020a06080a0e0a06020c1612"
+    "080a120c020c040c020a02061206062206020c040612120210060608060a12080a080a0204121a0c160204021606060e"
+    "1006140a0c02122a041802060a0c02060a0804060c0c0804060c1e140618060a0c020a140606040c0e0a120c08060c04"
+    "0e0a020c1e10020c06040204061a04120204060e360634021006060c1a0402061606020c0c060a12020c0c0a120c0608"
+    "060a0608040204141806060a0e0a0216060e0a1a0412080c0c0a0c0608100608060616020a140a062c12060a0204060e"
+    "041a04020c0a0804080c040c081608060a12060608060c0408120a0c060c02060402100c0c0e0a0e060a0c020c060406"
+    "020c041a0612060a0602120a08041a0a140610140c0a080a021006140a14041e0204081002120402060a120c0e120610"
+    "140604080604060c080a020c060402060a02100c0e0a0608061c0206121e2202100c02121006080a080a080a2c060604"
+    "140402040e1c0806100e1e061e040e0a06060804120c0602160c08060c040e0406020412140610261002040602282a0e"
+    "040602180a0602120a0c0210020610060804020a06080a021210080c120c060c0a0606120c0e04020a14060c06101a04"
+    "120204200a08060406060e06120402120a080a080a020406020a2a080c04061202100804020a0e0c0a1404080a260406"
+    "020a140a0c060c1a0c04081c08040818060a0806100c080a0c081606020a02060a06060806040e1c081012080406"
 )
 
 
@@ -320,12 +357,13 @@ def _pm1_factor(n):
     only if base 2 collapses the gcd to n itself (every
     factor's p - 1 smooth at once); that path skips stage 2.
     Stage 2 runs only for n >= 2**56: with a = 2**lcm(1..1000)
-    mod n from stage 1, it walks the primes q in (1000, 30000]
+    mod n from stage 1, it walks the primes q in (1000, 40000]
     maintaining a**q by gap multiplications against
     precomputed a**gap powers, accumulating the product of
-    (a**q - 1) mod n and taking a gcd every 128 terms (a
-    chunk whose gcd collapses to n is replayed term by term
-    to isolate one factor).  It splits n if some p - 1 is
+    (a**q - 1) with the reduction mod n deferred to every
+    fourth term, and taking a gcd every 128 terms (a chunk
+    whose gcd collapses to n is replayed term by term to
+    isolate one factor).  It splits n if some p - 1 is
     1000-smooth times one prime in that interval.
     """
     a = pow(2, _PM1_EXP, n)
@@ -337,15 +375,15 @@ def _pm1_factor(n):
         return g
     if n.bit_length() < 56:
         return None
-    # a**e for every even e up to the largest gap (52), built
+    # a**e for every even e up to the largest gap (72), built
     # from a**2 by repeated multiplication.
     a2 = a * a % n
-    apow = [1] * 53
+    apow = [1] * 73
     apow[2] = a2
-    for e in range(4, 54, 2):
+    for e in range(4, 74, 2):
         apow[e] = apow[e - 2] * a2 % n
     # First stage-2 prime is 1009; each gap then steps a**q to
-    # the next prime (3077 primes in all, the last is 29989).
+    # the next prime (4035 primes in all, the last is 39989).
     # prod accumulates (a**q - 1) over the current chunk of
     # 128 terms, the first-prime term included in chunk one.
     aq = pow(a, 1009, n)
@@ -357,10 +395,12 @@ def _pm1_factor(n):
     last = len(gaps) - 1
     for idx, gap in enumerate(gaps):
         aq = aq * apow[gap] % n
-        prod = prod * (aq - 1) % n
+        prod *= aq - 1
         terms += 1
+        if terms & 3 == 0:
+            prod %= n
         if terms == 128 or idx == last:
-            g = gcd(prod, n)
+            g = gcd(prod % n, n)
             if 1 < g < n:
                 return g
             if g == n:
@@ -392,11 +432,14 @@ def _split(n):
     """Return a nontrivial factor of composite n (Brent's rho).
 
     Deterministic: polynomials x**2 + c for c = 1, 2, 3, ... with
-    a fixed start, batched gcd every 64 steps, the advance loop
-    and the batch loop both unrolled by 4, single-step
-    backtracking if a batch gcd returns n, and a fresh polynomial
-    whenever one fails or runs implausibly long.  After the
-    r = 512 block, the two-stage Pollard p-1 is attempted
+    a fixed start, batched gcd every 128 steps, the advance loop
+    unrolled by 4 and the batch loop unrolled by 8 with the gcd
+    accumulator q reduced mod n only once per group of 8 steps
+    (q stays under about 8 * 62 bits inside a group, and the
+    batch-boundary gcd is unchanged), single-step backtracking
+    if a batch gcd returns n, and a fresh polynomial whenever
+    one fails or runs implausibly long.  After the
+    r = 256 block, the two-stage Pollard p-1 is attempted
     (only for n >= 2**40, where rho still has real work ahead
     of it; its stage 2 further requires n >= 2**56) before rho
     resumes with its state intact.
@@ -422,24 +465,34 @@ def _split(n):
             while k < r and g == 1:
                 ys = y
                 lim = r - k
-                if lim > 64:
-                    lim = 64
-                for _ in range(lim // 4):
+                if lim > 128:
+                    lim = 128
+                for _ in range(lim // 8):
                     y = (y * y + c) % n
-                    q = q * (x - y) % n
+                    q *= x - y
                     y = (y * y + c) % n
-                    q = q * (x - y) % n
+                    q *= x - y
                     y = (y * y + c) % n
-                    q = q * (x - y) % n
+                    q *= x - y
                     y = (y * y + c) % n
-                    q = q * (x - y) % n
-                for _ in range(lim % 4):
+                    q *= x - y
                     y = (y * y + c) % n
-                    q = q * (x - y) % n
+                    q *= x - y
+                    y = (y * y + c) % n
+                    q *= x - y
+                    y = (y * y + c) % n
+                    q *= x - y
+                    y = (y * y + c) % n
+                    q *= x - y
+                    q %= n
+                for _ in range(lim % 8):
+                    y = (y * y + c) % n
+                    q *= x - y
+                q %= n
                 g = gcd(q, n)
-                k += 64
+                k += 128
             r <<= 1
-            if r > 512 and not pm1_tried:
+            if r > 256 and not pm1_tried:
                 pm1_tried = True
                 d = _pm1_factor(n)
                 if d is not None:
